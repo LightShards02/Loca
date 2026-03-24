@@ -1,0 +1,12 @@
+pyproject.toml
+loca/__init__.py
+loca/__main__.py
+loca/cli.py
+loca/config.py
+loca.egg-info/PKG-INFO
+loca.egg-info/SOURCES.txt
+loca.egg-info/dependency_links.txt
+loca.egg-info/entry_points.txt
+loca.egg-info/requires.txt
+loca.egg-info/top_level.txt
+tests/test_config.py

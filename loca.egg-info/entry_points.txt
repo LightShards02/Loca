@@ -1,0 +1,2 @@
+[console_scripts]
+loca = loca.cli:main

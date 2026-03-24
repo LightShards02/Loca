@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:raw.githubusercontent.com)",
+      "WebFetch(domain:api.github.com)",
+      "Bash(conda run:*)",
+      "Read(//c/Users/night/**)",
+      "Read(//c/Users/night/Work/**)",
+      "Bash(xargs grep:*)",
+      "Bash(grep -r loginOpenAICodexb /c/Users/night/Work/Echelondx/Loca/openclaw/packages --include=*.ts -l)",
+      "Bash(grep -r loginOpenAICodexb /c/Users/night/Work/Echelondx/Loca/openclaw/vendor --include=*.ts -l)",
+      "Bash(find /c/Users/night/AppData/Local/pnpm-store -path *mariozechner/pi-ai* -name *.js)",
+      "Bash(find /c/Users/night/AppData/Roaming/pnpm -path *mariozechner* -name *.js)",
+      "Bash(find /c/Users/night/AppData/Roaming/npm/node_modules -path *mariozechner* -name *.js)",
+      "Bash(find /c/Users/night/AppData/Local/npm-cache -path *pi-ai* -name *.tgz)",
+      "Bash(find /c/Users/night/Work/Echelondx/Loca/openclaw/packages -type f -name *.ts)",
+      "Bash(grep -rn \"openai.*client_id\\\\|client_id.*openai\\\\|auth0.*client\\\\|piAiClient\\\\|pi_ai_client\\\\|openai-codex.*id\" /c/Users/night/Work/Echelondx/Loca/openclaw --include=*.ts --include=*.json --include=*.yaml --include=*.env* -h)",
+      "Bash(find /c/Users/night -path *pi-ai* -name *.js)"
+    ]
+  }
+}
