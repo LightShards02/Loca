@@ -43,12 +43,14 @@ class OpenAIClient(LLMClient):
         temperature: float | None = None,
         top_p: float | None = None,
         reasoning_effort: str | None = None,
+        seed: int | None = None,
     ) -> None:
         self._client = openai.OpenAI(api_key=api_key)
         self._model = model
         self._temperature = temperature
         self._top_p = top_p
         self._reasoning_effort = reasoning_effort
+        self._seed = seed
 
     # ------------------------------------------------------------------
     # Non-streaming
@@ -95,6 +97,8 @@ class OpenAIClient(LLMClient):
                     "strict": False,
                 },
             }
+        if self._seed is not None:
+            kwargs["seed"] = self._seed
         if self._reasoning_effort:
             kwargs["reasoning_effort"] = self._reasoning_effort
             # temperature/top_p not supported on reasoning models
@@ -141,6 +145,8 @@ class OpenAIClient(LLMClient):
         )
         if oai_tools:
             kwargs["tools"] = oai_tools
+        if self._seed is not None:
+            kwargs["seed"] = self._seed
         if self._reasoning_effort:
             kwargs["reasoning_effort"] = self._reasoning_effort
         else:

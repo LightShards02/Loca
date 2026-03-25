@@ -66,6 +66,12 @@ class ModelConfig(BaseModel):
     are not sent (Anthropic rejects them alongside the thinking parameter).
     """
 
+    seed: int | None = None
+    """Integer seed for deterministic sampling (OpenAI and Codex only).
+    Same seed + same prompt → same output on a best-effort basis.
+    Has no effect when provider is ``anthropic``.
+    """
+
     @model_validator(mode="after")
     def _resolve_api_key(self) -> "ModelConfig":
         """Populate api_key from env var when not set in config.
@@ -214,6 +220,7 @@ model:
   # top_p: 1.0                 # nucleus sampling; omit for default
   # reasoning_effort: medium   # openai/codex o-series only: low | medium | high
   # thinking_budget_tokens: 10000  # anthropic extended thinking token budget (min 1024)
+  # seed: 42                    # integer seed for deterministic outputs (openai/codex only)
 
 agent:
   max_turns: 30                # max LLM <-> tool iterations

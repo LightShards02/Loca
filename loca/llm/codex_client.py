@@ -53,6 +53,7 @@ class CodexClient(LLMClient):
         temperature: float | None = None,
         top_p: float | None = None,
         reasoning_effort: str | None = None,
+        seed: int | None = None,
     ) -> None:
         self._client = openai.OpenAI(
             api_key=access_token,
@@ -63,6 +64,7 @@ class CodexClient(LLMClient):
         self._temperature = temperature
         self._top_p = top_p
         self._reasoning_effort = reasoning_effort
+        self._seed = seed
 
     # ------------------------------------------------------------------
     # Non-streaming
@@ -96,7 +98,7 @@ class CodexClient(LLMClient):
         kwargs: dict = dict(
             model=self._model,
             input=resp_input,
-            max_output_tokens=max_tokens,
+            store=False,
         )
         if system:
             kwargs["instructions"] = system
@@ -111,6 +113,8 @@ class CodexClient(LLMClient):
                     "strict": False,
                 }
             }
+        if self._seed is not None:
+            kwargs["seed"] = self._seed
         if self._reasoning_effort:
             kwargs["reasoning"] = {"effort": self._reasoning_effort}
             # temperature/top_p not supported alongside reasoning
@@ -120,8 +124,11 @@ class CodexClient(LLMClient):
             if self._top_p is not None:
                 kwargs["top_p"] = self._top_p
 
-        resp = self._client.responses.create(**kwargs)
-        return _parse_response(resp)
+        # The Codex Responses API only supports streaming; drive the stream
+        # internally and return the assembled final response.
+        with self._client.responses.stream(**kwargs) as stream:
+            final_resp = stream.get_final_response()
+        return _parse_response(final_resp)
 
     # ------------------------------------------------------------------
     # Streaming
@@ -151,12 +158,14 @@ class CodexClient(LLMClient):
         kwargs: dict = dict(
             model=self._model,
             input=resp_input,
-            max_output_tokens=max_tokens,
+            store=False,
         )
         if system:
             kwargs["instructions"] = system
         if oai_tools:
             kwargs["tools"] = oai_tools
+        if self._seed is not None:
+            kwargs["seed"] = self._seed
         if self._reasoning_effort:
             kwargs["reasoning"] = {"effort": self._reasoning_effort}
         else:

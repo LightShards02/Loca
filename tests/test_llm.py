@@ -733,6 +733,14 @@ class TestOpenAIClientSamplingParams:
         kw = self._call_kwargs(self._client())
         assert "reasoning_effort" not in kw
 
+    def test_seed_passed_when_set(self):
+        kw = self._call_kwargs(self._client(seed=42))
+        assert kw["seed"] == 42
+
+    def test_seed_absent_when_none(self):
+        kw = self._call_kwargs(self._client())
+        assert "seed" not in kw
+
 
 # ===========================================================================
 # Sampling params — CodexClient
@@ -787,6 +795,14 @@ class TestCodexClientSamplingParams:
         kw = self._call_kwargs(self._client())
         assert "reasoning" not in kw
 
+    def test_seed_passed_when_set(self):
+        kw = self._call_kwargs(self._client(seed=99))
+        assert kw["seed"] == 99
+
+    def test_seed_absent_when_none(self):
+        kw = self._call_kwargs(self._client())
+        assert "seed" not in kw
+
 
 # ===========================================================================
 # Config — new ModelConfig fields
@@ -800,6 +816,7 @@ class TestModelConfigSamplingFields:
         assert m.top_p is None
         assert m.reasoning_effort is None
         assert m.thinking_budget_tokens is None
+        assert m.seed is None
 
     def test_temperature_round_trips(self):
         from loca.config import ModelConfig
@@ -829,3 +846,12 @@ class TestModelConfigSamplingFields:
         client = get_llm_client(config)
         assert isinstance(client, OpenAIClient)
         assert client._reasoning_effort == "low"
+
+    def test_get_llm_client_passes_seed_openai(self):
+        from loca.config import LocaConfig, ModelConfig
+        from loca.llm import get_llm_client
+        from loca.llm.openai_client import OpenAIClient
+        config = LocaConfig(model=ModelConfig(provider="openai", api_key="k", seed=7))
+        client = get_llm_client(config)
+        assert isinstance(client, OpenAIClient)
+        assert client._seed == 7
