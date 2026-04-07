@@ -26,6 +26,11 @@ from loca.llm.base import (
     ToolUseBlock,
     ToolUseDelta,
 )
+from loca.llm.openai_model_capabilities import (
+    emit_sampling_suppression_warning,
+    effective_reasoning_effort,
+    should_send_sampling_params,
+)
 
 
 class OpenAIClient(LLMClient):
@@ -34,6 +39,7 @@ class OpenAIClient(LLMClient):
     Args:
         api_key: OpenAI API key (``sk-...``).
         model:   Model identifier, e.g. ``gpt-4o``.
+        base_url: Optional OpenAI-compatible API root. ``None`` uses the SDK default.
     """
 
     def __init__(
@@ -44,8 +50,12 @@ class OpenAIClient(LLMClient):
         top_p: float | None = None,
         reasoning_effort: str | None = None,
         seed: int | None = None,
+        base_url: str | None = None,
     ) -> None:
-        self._client = openai.OpenAI(api_key=api_key)
+        client_kw: dict = {"api_key": api_key}
+        if base_url:
+            client_kw["base_url"] = base_url
+        self._client = openai.OpenAI(**client_kw)
         self._model = model
         self._temperature = temperature
         self._top_p = top_p
@@ -86,6 +96,14 @@ class OpenAIClient(LLMClient):
             messages=oai_messages,
             max_tokens=max_tokens,
         )
+        reasoning_effort = effective_reasoning_effort(self._model, self._reasoning_effort)
+        allow_sampling = should_send_sampling_params(self._model, reasoning_effort)
+        emit_sampling_suppression_warning(
+            self._model,
+            reasoning_effort,
+            self._temperature,
+            self._top_p,
+        )
         if oai_tools:
             kwargs["tools"] = oai_tools
         if json_schema:
@@ -99,10 +117,9 @@ class OpenAIClient(LLMClient):
             }
         if self._seed is not None:
             kwargs["seed"] = self._seed
-        if self._reasoning_effort:
-            kwargs["reasoning_effort"] = self._reasoning_effort
-            # temperature/top_p not supported on reasoning models
-        else:
+        if reasoning_effort is not None:
+            kwargs["reasoning_effort"] = reasoning_effort
+        if allow_sampling:
             if self._temperature is not None:
                 kwargs["temperature"] = self._temperature
             if self._top_p is not None:
@@ -143,13 +160,21 @@ class OpenAIClient(LLMClient):
             stream=True,
             stream_options={"include_usage": True},
         )
+        reasoning_effort = effective_reasoning_effort(self._model, self._reasoning_effort)
+        allow_sampling = should_send_sampling_params(self._model, reasoning_effort)
+        emit_sampling_suppression_warning(
+            self._model,
+            reasoning_effort,
+            self._temperature,
+            self._top_p,
+        )
         if oai_tools:
             kwargs["tools"] = oai_tools
         if self._seed is not None:
             kwargs["seed"] = self._seed
-        if self._reasoning_effort:
-            kwargs["reasoning_effort"] = self._reasoning_effort
-        else:
+        if reasoning_effort is not None:
+            kwargs["reasoning_effort"] = reasoning_effort
+        if allow_sampling:
             if self._temperature is not None:
                 kwargs["temperature"] = self._temperature
             if self._top_p is not None:

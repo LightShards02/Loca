@@ -11,9 +11,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # ---------------------------------------------------------------------------
@@ -44,20 +45,37 @@ class ModelConfig(BaseModel):
     Not used when provider is ``openai-codex`` (OAuth token used instead).
     """
 
+    base_url: str | None = None
+    """HTTP(S) API base URL override.
+
+    - ``openai``: OpenAI-compatible chat-completions root. ``None`` uses the
+      OpenAI SDK default. Override via ``loca --openai-base-url …``.
+    - ``anthropic``: Anthropic Messages API base (proxy, dedicated endpoint,
+      etc.). ``None`` uses the Anthropic SDK default.
+    Not read from environment variables.
+    """
+
     temperature: float | None = None
     """Sampling temperature. ``None`` uses the provider default.
     Anthropic: 0.0–1.0. OpenAI/Codex: 0.0–2.0.
-    Ignored automatically when ``thinking_budget_tokens`` or ``reasoning_effort`` is set.
+    Ignored automatically when the selected model/reasoning mode does not
+    support sampling, or when Anthropic ``thinking_budget_tokens`` is set.
     """
 
     top_p: float | None = None
     """Nucleus sampling probability. ``None`` uses the provider default.
-    Ignored automatically when ``thinking_budget_tokens`` or ``reasoning_effort`` is set.
+    Ignored automatically when the selected model/reasoning mode does not
+    support sampling, or when Anthropic ``thinking_budget_tokens`` is set.
     """
 
-    reasoning_effort: Literal["low", "medium", "high"] | None = None
-    """OpenAI / Codex reasoning effort. Only effective on o-series reasoning models
-    (o1, o3, o4-mini). When set, ``temperature`` and ``top_p`` are not sent.
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh"] | None = None
+    """OpenAI / Codex reasoning effort.
+
+    Supported values are model-specific across the GPT-5 family. Examples:
+    GPT-5.4 / GPT-5.2 support ``none`` through ``xhigh``; GPT-5.1 supports
+    ``none`` through ``high``; older GPT-5 models use ``minimal`` instead of
+    ``none``. ``temperature`` and ``top_p`` are only sent when the selected
+    model supports sampling for the requested reasoning mode.
     """
 
     thinking_budget_tokens: int | None = None
@@ -71,6 +89,29 @@ class ModelConfig(BaseModel):
     Same seed + same prompt → same output on a best-effort basis.
     Has no effect when provider is ``anthropic``.
     """
+
+    @field_validator("base_url", mode="before")
+    @classmethod
+    def _normalize_base_url(cls, v: object) -> str | None:
+        if v is None:
+            return None
+        if isinstance(v, str) and not v.strip():
+            return None
+        if isinstance(v, str):
+            return v.strip()
+        return v
+
+    @field_validator("base_url", mode="after")
+    @classmethod
+    def _validate_base_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        parsed = urlparse(v)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("base_url must use http or https")
+        if not parsed.netloc:
+            raise ValueError("base_url must include a host")
+        return v
 
     @model_validator(mode="after")
     def _resolve_api_key(self) -> "ModelConfig":
@@ -216,9 +257,10 @@ model:
   name: claude-sonnet-4-6      # model identifier
   api_key: ""                  # leave blank to use ANTHROPIC_API_KEY / OPENAI_API_KEY
                                # (not used for openai-codex — run `loca --login` instead)
+  # base_url: "https://api.example.com/v1"   # openai (OpenAI-compat) or anthropic (Messages API)
   # temperature: 1.0           # sampling temperature (anthropic: 0-1, openai: 0-2); omit for default
   # top_p: 1.0                 # nucleus sampling; omit for default
-  # reasoning_effort: medium   # openai/codex o-series only: low | medium | high
+  # reasoning_effort: none     # model-specific: none | minimal | low | medium | high | xhigh
   # thinking_budget_tokens: 10000  # anthropic extended thinking token budget (min 1024)
   # seed: 42                    # integer seed for deterministic outputs (openai/codex only)
 

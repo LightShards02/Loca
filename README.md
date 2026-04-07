@@ -63,6 +63,9 @@ model:
   provider: anthropic          # anthropic | openai | openai-codex
   name: claude-sonnet-4-6      # model identifier
   api_key: ""                  # leave blank to use ANTHROPIC_API_KEY / OPENAI_API_KEY
+  # reasoning_effort: none     # OpenAI/Codex GPT-5 family: none | minimal | low | medium | high | xhigh
+  # temperature: 0.2           # sent only when the selected model/reasoning mode supports sampling
+  # top_p: 0.95                # sent only when the selected model/reasoning mode supports sampling
 
 agent:
   max_turns: 30                # max LLM <-> tool iterations
@@ -118,6 +121,47 @@ loca --provider openai-codex "Your task"
 
 ---
 
+## GPT-5 Capability Summary
+
+LOCA uses model-aware request shaping for the GPT-5 family. If you configure
+`temperature` or `top_p` for a model/reasoning mode that does not support
+sampling, LOCA suppresses those params and logs a warning to `stderr`.
+
+| Model family | Example aliases | `reasoning_effort` values modeled by LOCA | When LOCA sends `temperature` / `top_p` |
+|------|------|------|------|
+| GPT-5 legacy | `gpt-5`, `gpt-5-mini`, `gpt-5-nano` | `minimal`, `low`, `medium`, `high` | Never |
+| GPT-5.3 Chat / Instant | `gpt-5.3-chat-latest` | No configurable API reasoning settings documented | Never |
+| GPT-5.1 | `gpt-5.1` | `none`, `low`, `medium`, `high` | Only when `reasoning_effort: none` |
+| GPT-5.2 | `gpt-5.2` | `none`, `low`, `medium`, `high`, `xhigh` | Only when `reasoning_effort: none` |
+| GPT-5.2 Pro | `gpt-5.2-pro` | `medium`, `high`, `xhigh` | Never |
+| GPT-5.4 | `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano` | `none`, `low`, `medium`, `high`, `xhigh` | Only when `reasoning_effort: none` |
+| GPT-5.4 Pro | `gpt-5.4-pro` | `medium`, `high`, `xhigh` | Never |
+| Codex base | `gpt-5-codex`, `gpt-5.1-codex`, `gpt-5.2-codex`, `gpt-5.3-codex` | Model-specific; LOCA supports the documented values for each alias | Never |
+| Codex max | `gpt-5.1-codex-max` | `none`, `medium`, `high`, `xhigh` | Never |
+| Codex mini | `gpt-5.1-codex-mini`, `codex-mini-latest` | `medium`, `high` | Never |
+
+
+---
+
+## Claude Capability Summary
+
+LOCA supports Anthropic Claude models through the Messages API. For Claude 4.x,
+LOCA now enforces Anthropic's current sampling rule: it will not send both
+`temperature` and `top_p` together. If both are configured, LOCA keeps
+`temperature`, suppresses `top_p`, and logs a warning to `stderr`.
+
+| Model family | Example aliases | Thinking support relevant to LOCA | Sampling behavior in LOCA |
+|------|------|------|------|
+| Claude 3.7 Sonnet | `claude-3-7-sonnet-20250219` | Manual `thinking_budget_tokens` | `temperature` and `top_p` may both be sent |
+| Claude Sonnet 4 | `claude-sonnet-4-20250514` | Manual `thinking_budget_tokens` | Use `temperature` or `top_p`; if both are set, LOCA suppresses `top_p` |
+| Claude Sonnet 4.5 | `claude-sonnet-4-5-20250929` | Manual `thinking_budget_tokens` | Use `temperature` or `top_p`; if both are set, LOCA suppresses `top_p` |
+| Claude Sonnet 4.6 | `claude-sonnet-4-6` | Anthropic recommends adaptive thinking + effort; LOCA currently exposes manual `thinking_budget_tokens` only | Use `temperature` or `top_p`; if both are set, LOCA suppresses `top_p` |
+| Claude Opus 4.1 | `claude-opus-4-1-20250805` | Manual `thinking_budget_tokens` | Use `temperature` or `top_p`; if both are set, LOCA suppresses `top_p` |
+| Claude Opus 4.6 | `claude-opus-4-6` | Anthropic recommends adaptive thinking + effort; LOCA currently exposes manual `thinking_budget_tokens` only | Use `temperature` or `top_p`; if both are set, LOCA suppresses `top_p` |
+| Claude Haiku 4.5 | `claude-haiku-4-5-20251001` | Manual `thinking_budget_tokens` | Use `temperature` or `top_p`; if both are set, LOCA suppresses `top_p` |
+
+---
+
 ## CLI Reference
 
 ```
@@ -150,7 +194,7 @@ LOCA follows Unix conventions:
 | Stream | Content |
 |--------|---------|
 | **stdout** | Agent text response (streamable); or raw JSON when `--schema` is used |
-| **stderr** | Tool call announcements, tool results preview, session ID, errors |
+| **stderr** | Tool call announcements, tool results preview, model-parameter warnings, session ID, errors |
 
 This makes it safe to pipe stdout:
 

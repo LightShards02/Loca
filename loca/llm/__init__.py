@@ -43,6 +43,7 @@ def get_llm_client(config: "LocaConfig") -> LLMClient:  # noqa: F821
             temperature=config.model.temperature,
             top_p=config.model.top_p,
             thinking_budget_tokens=config.model.thinking_budget_tokens,
+            base_url=config.model.base_url,
         )
 
     if provider == "openai":
@@ -53,6 +54,7 @@ def get_llm_client(config: "LocaConfig") -> LLMClient:  # noqa: F821
             top_p=config.model.top_p,
             reasoning_effort=config.model.reasoning_effort,
             seed=config.model.seed,
+            base_url=config.model.base_url,
         )
 
     if provider == "openai-codex":

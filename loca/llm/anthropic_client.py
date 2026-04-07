@@ -10,10 +10,11 @@ SSE parsing and reconnection automatically.
 from __future__ import annotations
 
 import json
-from typing import Iterator
+from typing import Any, Iterator
 
 import anthropic
 
+from loca.llm.anthropic_model_capabilities import select_sampling_params
 from loca.llm.base import (
     LLMClient,
     LLMResponse,
@@ -32,6 +33,8 @@ class AnthropicClient(LLMClient):
     Args:
         api_key: Anthropic API key (``sk-ant-...``).
         model:   Model identifier, e.g. ``claude-sonnet-4-6``.
+        base_url: Optional Messages API base URL (proxy, VPC endpoint, etc.).
+            ``None`` uses the SDK default (Anthropic cloud).
     """
 
     def __init__(
@@ -41,8 +44,12 @@ class AnthropicClient(LLMClient):
         temperature: float | None = None,
         top_p: float | None = None,
         thinking_budget_tokens: int | None = None,
+        base_url: str | None = None,
     ) -> None:
-        self._client = anthropic.Anthropic(api_key=api_key)
+        client_kw: dict[str, Any] = {"api_key": api_key}
+        if base_url:
+            client_kw["base_url"] = base_url
+        self._client = anthropic.Anthropic(**client_kw)
         self._model = model
         self._temperature = temperature
         self._top_p = top_p
@@ -83,10 +90,15 @@ class AnthropicClient(LLMClient):
             kwargs["thinking"] = {"type": "enabled", "budget_tokens": self._thinking_budget_tokens}
             # Anthropic rejects temperature/top_p alongside thinking
         else:
-            if self._temperature is not None:
-                kwargs["temperature"] = self._temperature
-            if self._top_p is not None:
-                kwargs["top_p"] = self._top_p
+            temperature, top_p = select_sampling_params(
+                self._model,
+                self._temperature,
+                self._top_p,
+            )
+            if temperature is not None:
+                kwargs["temperature"] = temperature
+            if top_p is not None:
+                kwargs["top_p"] = top_p
 
         msg = self._client.messages.create(**kwargs)
         return _parse_message(msg)
@@ -127,10 +139,15 @@ class AnthropicClient(LLMClient):
         if self._thinking_budget_tokens:
             kwargs["thinking"] = {"type": "enabled", "budget_tokens": self._thinking_budget_tokens}
         else:
-            if self._temperature is not None:
-                kwargs["temperature"] = self._temperature
-            if self._top_p is not None:
-                kwargs["top_p"] = self._top_p
+            temperature, top_p = select_sampling_params(
+                self._model,
+                self._temperature,
+                self._top_p,
+            )
+            if temperature is not None:
+                kwargs["temperature"] = temperature
+            if top_p is not None:
+                kwargs["top_p"] = top_p
 
         with self._client.messages.stream(**kwargs) as stream:
             current_tool_index = -1

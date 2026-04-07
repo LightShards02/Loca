@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from loca import __version__
-from loca.config import LocaConfig, load_config, write_default_config
+from loca.config import LocaConfig, ModelConfig, load_config, write_default_config
 
 
 # ---------------------------------------------------------------------------
@@ -91,6 +91,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--model",
         metavar="MODEL",
         help="Override model name (e.g. gpt-4o, claude-opus-4-6).",
+    )
+    parser.add_argument(
+        "--openai-base-url",
+        metavar="URL",
+        dest="openai_base_url",
+        default=None,
+        help=(
+            "Override OpenAI API base URL for provider=openai (OpenAI-compatible servers). "
+            "Default: official OpenAI endpoint from config."
+        ),
     )
 
     # Output flags
@@ -166,6 +176,12 @@ def _apply_cli_overrides(config: LocaConfig, args: argparse.Namespace) -> LocaCo
 
     if args.model:
         config.model.name = args.model
+
+    if args.openai_base_url is not None:
+        stripped = args.openai_base_url.strip()
+        merged = config.model.model_dump()
+        merged["base_url"] = stripped if stripped else None
+        config.model = ModelConfig.model_validate(merged)
 
     if getattr(args, "plain", False):
         config.output.format = "plain"

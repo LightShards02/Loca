@@ -29,6 +29,35 @@ class TestModelConfig:
         assert m.provider == "anthropic"
         assert m.name == "claude-sonnet-4-6"
         assert m.api_key == ""  # no env var set in clean test
+        assert m.base_url is None
+
+    def test_base_url_https(self):
+        m = ModelConfig(
+            provider="openai",
+            api_key="sk-test",
+            base_url="https://api.example.com/v1",
+        )
+        assert m.base_url == "https://api.example.com/v1"
+
+    def test_base_url_https_anthropic(self):
+        m = ModelConfig(
+            provider="anthropic",
+            api_key="sk-ant-test",
+            base_url="https://proxy.example/v1",
+        )
+        assert m.base_url == "https://proxy.example/v1"
+
+    def test_base_url_empty_string_normalized(self):
+        m = ModelConfig(provider="openai", api_key="k", base_url="   ")
+        assert m.base_url is None
+
+    def test_invalid_base_url_scheme(self):
+        with pytest.raises(Exception):
+            ModelConfig(provider="openai", api_key="k", base_url="ftp://api.example.com/v1")
+
+    def test_invalid_base_url_no_host(self):
+        with pytest.raises(Exception):
+            ModelConfig(provider="openai", api_key="k", base_url="https://")
 
     def test_api_key_from_env_anthropic(self, monkeypatch):
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
@@ -151,6 +180,21 @@ class TestLoadConfig:
         assert c.agent.max_turns == 5
         assert c.output.format == "plain"
 
+    def test_load_openai_base_url_from_yaml(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-oai-test")
+        cfg_file = tmp_path / "config.yaml"
+        cfg_file.write_text(
+            textwrap.dedent("""\
+                model:
+                  provider: openai
+                  name: gpt-4o-mini
+                  base_url: "https://proxy.example/v1"
+            """),
+            encoding="utf-8",
+        )
+        c = load_config(cfg_file)
+        assert c.model.base_url == "https://proxy.example/v1"
+
     def test_load_missing_file_returns_defaults(self, tmp_path):
         c = load_config(tmp_path / "nonexistent.yaml")
         assert c.model.provider == "anthropic"
@@ -177,8 +221,47 @@ class TestWriteDefaultConfig:
         content = dest.read_text()
         assert "provider" in content
         assert "max_turns" in content
+        assert "base_url" in content
 
     def test_creates_parent_dirs(self, tmp_path):
         dest = tmp_path / "deep" / "nested" / "config.yaml"
         write_default_config(dest)
         assert dest.exists()
+
+
+# ---------------------------------------------------------------------------
+# CLI overrides
+# ---------------------------------------------------------------------------
+
+class TestApplyCliOverrides:
+    def test_openai_base_url_override(self, monkeypatch):
+        from argparse import Namespace
+
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
+        from loca.cli import _apply_cli_overrides
+
+        c = LocaConfig(model=ModelConfig(provider="openai"))
+        args = Namespace(
+            provider=None,
+            model=None,
+            openai_base_url="https://cli.example/v1",
+            plain=False,
+        )
+        _apply_cli_overrides(c, args)
+        assert c.model.base_url == "https://cli.example/v1"
+
+    def test_openai_base_url_whitespace_only_clears(self):
+        from argparse import Namespace
+
+        from loca.cli import _apply_cli_overrides
+
+        c = LocaConfig(
+            model=ModelConfig(
+                provider="openai",
+                api_key="k",
+                base_url="https://old.example/v1",
+            )
+        )
+        args = Namespace(provider=None, model=None, openai_base_url="   ", plain=False)
+        _apply_cli_overrides(c, args)
+        assert c.model.base_url is None

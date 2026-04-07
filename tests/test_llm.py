@@ -7,9 +7,11 @@ Covers format conversion helpers for OpenAI Chat Completions, OpenAI Responses
 
 from __future__ import annotations
 
+import io
 import json
+from contextlib import redirect_stderr
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -82,6 +84,28 @@ def _responses_response(
     """Build a mock Responses API Response object."""
     usage = _ns(input_tokens=input_tokens, output_tokens=output_tokens)
     return _ns(output=output or [], usage=usage)
+
+
+class _ResponsesStreamManager:
+    """Minimal context manager that mimics openai.responses.stream()."""
+
+    def __init__(self, final_response, captured: dict, kwargs: dict):
+        self._final_response = final_response
+        self._captured = captured
+        self._kwargs = kwargs
+
+    def __enter__(self):
+        self._captured.update(self._kwargs)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def __iter__(self):
+        return iter(())
+
+    def get_final_response(self):
+        return self._final_response
 
 
 def _anthropic_message(
@@ -518,6 +542,54 @@ class TestParseResponse:
         result = _parse_response(resp)
         assert result.content[0].id == "fallback_id"
 
+    def test_failed_status_raises_runtime_error(self):
+        """Response with status='failed' should raise RuntimeError."""
+        error = _ns(code="content_filter", message="Content was filtered")
+        resp = _ns(
+            status="failed",
+            error=error,
+            output=[],
+            usage=_ns(input_tokens=10, output_tokens=0),
+        )
+        with pytest.raises(RuntimeError, match="failed.*content_filter"):
+            _parse_response(resp)
+
+    def test_incomplete_status_raises_runtime_error(self):
+        """Response with status='incomplete' should raise RuntimeError."""
+        resp = _ns(
+            status="incomplete",
+            incomplete_details=_ns(reason="max_output_tokens"),
+            output=[],
+            usage=_ns(input_tokens=10, output_tokens=100),
+        )
+        with pytest.raises(RuntimeError, match="incomplete.*max_output_tokens"):
+            _parse_response(resp)
+
+    def test_refusal_content_surfaced_as_text(self):
+        """Refusal blocks should be surfaced as TextBlock content."""
+        refusal_block = _ns(type="refusal", refusal="I cannot help with that.")
+        message_item = _ns(type="message", content=[refusal_block])
+        resp = _ns(
+            status="completed",
+            output=[message_item],
+            usage=_ns(input_tokens=10, output_tokens=5),
+        )
+        result = _parse_response(resp)
+        assert len(result.content) == 1
+        assert isinstance(result.content[0], TextBlock)
+        assert result.content[0].text == "I cannot help with that."
+
+    def test_none_output_treated_as_empty(self):
+        """Response with output=None should not raise."""
+        resp = _ns(
+            status="completed",
+            output=None,
+            usage=_ns(input_tokens=10, output_tokens=0),
+        )
+        result = _parse_response(resp)
+        assert result.content == []
+        assert result.stop_reason == "end_turn"
+
 
 # ===========================================================================
 # Anthropic: _parse_message
@@ -601,6 +673,65 @@ class TestGetLLMClient:
         client = get_llm_client(config)
         assert isinstance(client, OpenAIClient)
 
+    def test_openai_provider_passes_base_url(self):
+        from loca.config import LocaConfig, ModelConfig
+        from loca.llm import get_llm_client
+        from loca.llm.openai_client import OpenAIClient
+
+        config = LocaConfig(
+            model=ModelConfig(
+                provider="openai",
+                api_key="sk-test",
+                base_url="https://custom.example/v1",
+            )
+        )
+        client = get_llm_client(config)
+        assert isinstance(client, OpenAIClient)
+        assert "custom.example" in str(client._client.base_url)
+
+    def test_anthropic_provider_passes_base_url_to_sdk(self):
+        captured: dict = {}
+
+        def fake_anthropic(**kw):
+            captured.update(kw)
+            m = MagicMock()
+            m.messages = MagicMock()
+            return m
+
+        with patch("loca.llm.anthropic_client.anthropic.Anthropic", side_effect=fake_anthropic):
+            from loca.llm.anthropic_client import AnthropicClient
+
+            AnthropicClient(
+                api_key="sk-ant",
+                model="claude-sonnet-4-6",
+                base_url="https://proxy.example/v1",
+            )
+        assert captured.get("api_key") == "sk-ant"
+        assert captured.get("base_url") == "https://proxy.example/v1"
+
+    def test_get_llm_client_anthropic_passes_base_url(self):
+        captured: dict = {}
+
+        def fake_anthropic(**kw):
+            captured.update(kw)
+            m = MagicMock()
+            m.messages = MagicMock()
+            return m
+
+        with patch("loca.llm.anthropic_client.anthropic.Anthropic", side_effect=fake_anthropic):
+            from loca.config import LocaConfig, ModelConfig
+            from loca.llm import get_llm_client
+
+            config = LocaConfig(
+                model=ModelConfig(
+                    provider="anthropic",
+                    api_key="sk-ant",
+                    base_url="https://custom.ant/v1",
+                )
+            )
+            get_llm_client(config)
+        assert captured.get("base_url") == "https://custom.ant/v1"
+
     def test_openai_codex_without_token_raises(self):
         from loca.config import LocaConfig, ModelConfig
         from loca.llm import get_llm_client
@@ -629,9 +760,9 @@ class TestGetLLMClient:
 class TestAnthropicClientSamplingParams:
     """Verify temperature/top_p/thinking are forwarded to messages.create."""
 
-    def _client(self, **kwargs):
+    def _client(self, model: str = "claude-3-7-sonnet-20250219", **kwargs):
         from loca.llm.anthropic_client import AnthropicClient
-        return AnthropicClient(api_key="sk-test", model="claude-test", **kwargs)
+        return AnthropicClient(api_key="sk-test", model=model, **kwargs)
 
     def _mock_response(self):
         return _anthropic_message(
@@ -681,6 +812,16 @@ class TestAnthropicClientSamplingParams:
         assert kw["temperature"] == 0.5
         assert kw["top_p"] == 0.95
 
+    def test_claude_4_suppresses_top_p_when_temperature_also_set(self):
+        client = self._client(model="claude-sonnet-4-6", temperature=0.5, top_p=0.95)
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            kw = self._call_kwargs(client)
+        assert kw["temperature"] == 0.5
+        assert "top_p" not in kw
+        logged = stderr.getvalue()
+        assert "Claude 4+ models accept only one of temperature or top_p" in logged
+
 
 # ===========================================================================
 # Sampling params — OpenAIClient
@@ -689,9 +830,9 @@ class TestAnthropicClientSamplingParams:
 class TestOpenAIClientSamplingParams:
     """Verify temperature/top_p/reasoning_effort are forwarded to completions.create."""
 
-    def _client(self, **kwargs):
+    def _client(self, model: str = "gpt-4o", **kwargs):
         from loca.llm.openai_client import OpenAIClient
-        return OpenAIClient(api_key="sk-test", model="gpt-test", **kwargs)
+        return OpenAIClient(api_key="sk-test", model=model, **kwargs)
 
     def _mock_response(self):
         return _oai_completion(content="ok", finish_reason="stop")
@@ -721,6 +862,17 @@ class TestOpenAIClientSamplingParams:
         kw = self._call_kwargs(self._client(reasoning_effort="high"))
         assert kw["reasoning_effort"] == "high"
 
+    def test_reasoning_effort_none_passed_for_gpt_5_4(self):
+        kw = self._call_kwargs(self._client(model="gpt-5.4", reasoning_effort="none"))
+        assert kw["reasoning_effort"] == "none"
+
+    def test_temperature_passed_for_gpt_5_4_when_reasoning_none(self):
+        kw = self._call_kwargs(
+            self._client(model="gpt-5.4", temperature=0.5, reasoning_effort="none")
+        )
+        assert kw["reasoning_effort"] == "none"
+        assert kw["temperature"] == 0.5
+
     def test_temperature_skipped_when_reasoning_effort_set(self):
         kw = self._call_kwargs(self._client(temperature=0.5, reasoning_effort="medium"))
         assert "temperature" not in kw
@@ -732,6 +884,31 @@ class TestOpenAIClientSamplingParams:
     def test_reasoning_effort_absent_when_none(self):
         kw = self._call_kwargs(self._client())
         assert "reasoning_effort" not in kw
+
+    def test_reasoning_effort_none_omitted_for_gpt_5_pro(self):
+        kw = self._call_kwargs(self._client(model="gpt-5-pro", reasoning_effort="none"))
+        assert "reasoning_effort" not in kw
+
+    def test_reasoning_effort_omitted_for_gpt_5_3_chat_latest(self):
+        kw = self._call_kwargs(
+            self._client(model="gpt-5.3-chat-latest", reasoning_effort="low")
+        )
+        assert "reasoning_effort" not in kw
+
+    def test_temperature_skipped_for_gpt_5_even_without_reasoning_effort(self):
+        kw = self._call_kwargs(self._client(model="gpt-5", temperature=0.5))
+        assert "temperature" not in kw
+
+    def test_sampling_suppression_logs_warning(self):
+        client = self._client(model="gpt-5", temperature=0.5, top_p=0.9)
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            kw = self._call_kwargs(client)
+        assert "temperature" not in kw
+        assert "top_p" not in kw
+        logged = stderr.getvalue()
+        assert "suppressing unsupported sampling params" in logged
+        assert "temperature, top_p" in logged
 
     def test_seed_passed_when_set(self):
         kw = self._call_kwargs(self._client(seed=42))
@@ -747,12 +924,12 @@ class TestOpenAIClientSamplingParams:
 # ===========================================================================
 
 class TestCodexClientSamplingParams:
-    """Verify temperature/top_p/reasoning are forwarded to responses.create."""
+    """Verify temperature/top_p/reasoning are forwarded to responses.stream."""
 
-    def _client(self, **kwargs):
+    def _client(self, model: str = "gpt-5.2-codex", **kwargs):
         from loca.llm.codex_client import CodexClient
         return CodexClient(
-            access_token="tok", account_id="acct", model="codex-test", **kwargs
+            access_token="tok", account_id="acct", model=model, **kwargs
         )
 
     def _mock_response(self):
@@ -760,20 +937,19 @@ class TestCodexClientSamplingParams:
 
     def _call_kwargs(self, client):
         captured = {}
-        def fake_create(**kw):
-            captured.update(kw)
-            return self._mock_response()
-        client._client.responses.create = fake_create
+        def fake_stream(**kw):
+            return _ResponsesStreamManager(self._mock_response(), captured, kw)
+        client._client.responses.stream = fake_stream
         client.chat([], [])
         return captured
 
-    def test_temperature_passed_when_set(self):
+    def test_temperature_skipped_for_codex_models(self):
         kw = self._call_kwargs(self._client(temperature=0.6))
-        assert kw["temperature"] == 0.6
+        assert "temperature" not in kw
 
-    def test_top_p_passed_when_set(self):
+    def test_top_p_skipped_for_codex_models(self):
         kw = self._call_kwargs(self._client(top_p=0.7))
-        assert kw["top_p"] == 0.7
+        assert "top_p" not in kw
 
     def test_temperature_absent_when_none(self):
         kw = self._call_kwargs(self._client())
@@ -782,6 +958,27 @@ class TestCodexClientSamplingParams:
     def test_reasoning_effort_sent_as_reasoning_dict(self):
         kw = self._call_kwargs(self._client(reasoning_effort="medium"))
         assert kw["reasoning"] == {"effort": "medium"}
+
+    def test_reasoning_effort_none_omitted_for_gpt_5_2_codex(self):
+        kw = self._call_kwargs(self._client(reasoning_effort="none"))
+        assert "reasoning" not in kw
+
+    def test_reasoning_effort_none_passed_for_gpt_5_1_codex_max(self):
+        kw = self._call_kwargs(
+            self._client(model="gpt-5.1-codex-max", reasoning_effort="none")
+        )
+        assert kw["reasoning"] == {"effort": "none"}
+
+    def test_temperature_still_skipped_for_gpt_5_1_codex_max(self):
+        kw = self._call_kwargs(
+            self._client(
+                model="gpt-5.1-codex-max",
+                temperature=0.4,
+                reasoning_effort="none",
+            )
+        )
+        assert kw["reasoning"] == {"effort": "none"}
+        assert "temperature" not in kw
 
     def test_temperature_skipped_when_reasoning_set(self):
         kw = self._call_kwargs(self._client(temperature=0.5, reasoning_effort="high"))
@@ -794,6 +991,21 @@ class TestCodexClientSamplingParams:
     def test_reasoning_absent_when_none(self):
         kw = self._call_kwargs(self._client())
         assert "reasoning" not in kw
+
+    def test_xhigh_reasoning_effort_round_trips(self):
+        kw = self._call_kwargs(self._client(model="gpt-5.3-codex", reasoning_effort="xhigh"))
+        assert kw["reasoning"] == {"effort": "xhigh"}
+
+    def test_sampling_suppression_logs_warning(self):
+        client = self._client(model="gpt-5.2-codex", temperature=0.6, top_p=0.7)
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            kw = self._call_kwargs(client)
+        assert "temperature" not in kw
+        assert "top_p" not in kw
+        logged = stderr.getvalue()
+        assert "suppressing unsupported sampling params" in logged
+        assert "temperature, top_p" in logged
 
     def test_seed_passed_when_set(self):
         kw = self._call_kwargs(self._client(seed=99))
@@ -828,6 +1040,21 @@ class TestModelConfigSamplingFields:
         import pytest
         with pytest.raises(Exception):
             ModelConfig(provider="openai", api_key="k", reasoning_effort="extreme")
+
+    def test_reasoning_effort_none_validates(self):
+        from loca.config import ModelConfig
+        m = ModelConfig(provider="openai", api_key="k", reasoning_effort="none")
+        assert m.reasoning_effort == "none"
+
+    def test_reasoning_effort_minimal_validates(self):
+        from loca.config import ModelConfig
+        m = ModelConfig(provider="openai", api_key="k", reasoning_effort="minimal")
+        assert m.reasoning_effort == "minimal"
+
+    def test_reasoning_effort_xhigh_validates(self):
+        from loca.config import ModelConfig
+        m = ModelConfig(provider="openai", api_key="k", reasoning_effort="xhigh")
+        assert m.reasoning_effort == "xhigh"
 
     def test_get_llm_client_passes_temperature(self):
         from loca.config import LocaConfig, ModelConfig

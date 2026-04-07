@@ -14,6 +14,7 @@ Conversion reference:
 from __future__ import annotations
 
 import json
+import sys
 from typing import Iterator
 
 import openai
@@ -27,6 +28,11 @@ from loca.llm.base import (
     TextDelta,
     ToolUseBlock,
     ToolUseDelta,
+)
+from loca.llm.openai_model_capabilities import (
+    emit_sampling_suppression_warning,
+    effective_reasoning_effort,
+    should_send_sampling_params,
 )
 
 _CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
@@ -100,6 +106,14 @@ class CodexClient(LLMClient):
             input=resp_input,
             store=False,
         )
+        reasoning_effort = effective_reasoning_effort(self._model, self._reasoning_effort)
+        allow_sampling = should_send_sampling_params(self._model, reasoning_effort)
+        emit_sampling_suppression_warning(
+            self._model,
+            reasoning_effort,
+            self._temperature,
+            self._top_p,
+        )
         if system:
             kwargs["instructions"] = system
         if oai_tools:
@@ -115,10 +129,9 @@ class CodexClient(LLMClient):
             }
         if self._seed is not None:
             kwargs["seed"] = self._seed
-        if self._reasoning_effort:
-            kwargs["reasoning"] = {"effort": self._reasoning_effort}
-            # temperature/top_p not supported alongside reasoning
-        else:
+        if reasoning_effort is not None:
+            kwargs["reasoning"] = {"effort": reasoning_effort}
+        if allow_sampling:
             if self._temperature is not None:
                 kwargs["temperature"] = self._temperature
             if self._top_p is not None:
@@ -126,9 +139,35 @@ class CodexClient(LLMClient):
 
         # The Codex Responses API only supports streaming; drive the stream
         # internally and return the assembled final response.
+        #
+        # With ``text.format`` json_schema (structured output), Codex still emits
+        # ``response.output_text.delta`` / ``.done`` events, but the
+        # ``response.completed`` payload may list an empty ``output`` array.
+        # ``get_final_response()`` is built from that payload, so we must retain
+        # streamed text and merge it when the parsed response has no TextBlocks.
+        streamed_text_parts: list[str] = []
         with self._client.responses.stream(**kwargs) as stream:
+            for event in stream:
+                if getattr(event, "type", None) == "response.output_text.delta":
+                    delta = getattr(event, "delta", "") or ""
+                    if delta:
+                        streamed_text_parts.append(delta)
             final_resp = stream.get_final_response()
-        return _parse_response(final_resp)
+
+        parsed = _parse_response(final_resp)
+        combined = "".join(streamed_text_parts).strip()
+        existing_text = " ".join(
+            b.text for b in parsed.content if isinstance(b, TextBlock)
+        ).strip()
+        if combined and not existing_text:
+            non_text = [b for b in parsed.content if not isinstance(b, TextBlock)]
+            return LLMResponse(
+                content=[TextBlock(text=combined)] + non_text,
+                stop_reason=parsed.stop_reason,
+                input_tokens=parsed.input_tokens,
+                output_tokens=parsed.output_tokens,
+            )
+        return parsed
 
     # ------------------------------------------------------------------
     # Streaming
@@ -160,15 +199,23 @@ class CodexClient(LLMClient):
             input=resp_input,
             store=False,
         )
+        reasoning_effort = effective_reasoning_effort(self._model, self._reasoning_effort)
+        allow_sampling = should_send_sampling_params(self._model, reasoning_effort)
+        emit_sampling_suppression_warning(
+            self._model,
+            reasoning_effort,
+            self._temperature,
+            self._top_p,
+        )
         if system:
             kwargs["instructions"] = system
         if oai_tools:
             kwargs["tools"] = oai_tools
         if self._seed is not None:
             kwargs["seed"] = self._seed
-        if self._reasoning_effort:
-            kwargs["reasoning"] = {"effort": self._reasoning_effort}
-        else:
+        if reasoning_effort is not None:
+            kwargs["reasoning"] = {"effort": reasoning_effort}
+        if allow_sampling:
             if self._temperature is not None:
                 kwargs["temperature"] = self._temperature
             if self._top_p is not None:
@@ -350,17 +397,48 @@ def _parse_response(resp: object) -> LLMResponse:
 
     Returns:
         Normalized :class:`LLMResponse`.
+
+    Raises:
+        RuntimeError: If the API response status is ``failed`` or ``incomplete``.
     """
+    # Check response status — the Responses API may return a successful HTTP
+    # response with a non-completed generation (e.g. content filter, timeout).
+    resp_status = getattr(resp, "status", None)
+    if resp_status == "failed":
+        error = getattr(resp, "error", None)
+        error_msg = ""
+        if error is not None:
+            code = getattr(error, "code", "") or ""
+            message = getattr(error, "message", "") or ""
+            error_msg = f" ({code}: {message})" if code else f" ({message})"
+        raise RuntimeError(
+            f"Codex API response status is 'failed'{error_msg}"
+        )
+    if resp_status == "incomplete":
+        reason = getattr(resp, "incomplete_details", None)
+        reason_str = ""
+        if reason is not None:
+            reason_str = f" (reason: {getattr(reason, 'reason', str(reason))})"
+        raise RuntimeError(
+            f"Codex API response status is 'incomplete'{reason_str}"
+        )
+
     content: list[TextBlock | ToolUseBlock] = []
     has_tool_calls = False
 
-    for item in getattr(resp, "output", []):
+    for item in getattr(resp, "output", None) or []:
         item_type = getattr(item, "type", "")
 
         if item_type == "message":
             for block in getattr(item, "content", []):
-                if getattr(block, "type", "") == "output_text":
+                block_type = getattr(block, "type", "")
+                if block_type == "output_text":
                     content.append(TextBlock(text=getattr(block, "text", "")))
+                elif block_type == "refusal":
+                    # Surface model refusals as text so callers can see them.
+                    refusal_text = getattr(block, "refusal", "")
+                    if refusal_text:
+                        content.append(TextBlock(text=refusal_text))
 
         elif item_type == "function_call":
             has_tool_calls = True
@@ -375,6 +453,19 @@ def _parse_response(resp: object) -> LLMResponse:
                 name=getattr(item, "name", ""),
                 input=parsed,
             ))
+
+    # Diagnostic: log when no text content was found despite having output items.
+    if not content and not has_tool_calls:
+        output_items = getattr(resp, "output", [])
+        if output_items:
+            item_types = [getattr(i, "type", "unknown") for i in output_items]
+            print(
+                f"[LOCA] Warning: Codex response has {len(output_items)} output "
+                f"item(s) with types {item_types} but no extractable text or "
+                f"tool calls. Response status: {resp_status}",
+                file=sys.stderr,
+                flush=True,
+            )
 
     stop_reason = "tool_use" if has_tool_calls else "end_turn"
     usage = getattr(resp, "usage", None)
